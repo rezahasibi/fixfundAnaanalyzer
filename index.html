@@ -614,7 +614,7 @@
             const factors = [
                 { id: 'wRiskAdjRet', label: 'بازده تعدیل‌شده', default: 30, desc: 'شارپ + CAGR + ثبات' },
                 { id: 'wLiquidity', label: 'نقدشوندگی و عمق', default: 25, desc: 'AUM + حجم + عمق سفارشات' },
-                { id: 'wCapitalPres', label: 'حفظ سرمایه', default: 20, desc: 'Max Drawdown + ثبات NAV + حباب' },
+                { id: 'wCapitalPres', label: 'حفظ سرمایه', default: 20, desc: 'بدترین NAV یک‌ساله + ثبات NAV + حباب' },
                 { id: 'wQuality', label: 'کیفیت سبد', default: 15, desc: 'درصد دارایی کم‌ریسک' },
                 { id: 'wSentiment', label: 'جریان هوشمند پول', default: 10, desc: 'ورود پول + قدرت خرید' }
             ];
@@ -754,7 +754,7 @@
                 { label: 'امنیت سبد', valA: formatPercentFa(fundA.safeAssets), valB: formatPercentFa(fundB.safeAssets) },
                 { label: 'حباب', valA: formatPercentFa(fundA.bubble), valB: formatPercentFa(fundB.bubble) },
                 { label: 'ورود پول (همت)', valA: formatNumFa(fundA.moneyInflow / 1e9, 1), valB: formatNumFa(fundB.moneyInflow / 1e9, 1) },
-                { label: 'حداکثر افت', valA: fundA.maxDrawdown?.toFixed(2) + '٪' || '--', valB: fundB.maxDrawdown?.toFixed(2) + '٪' || '--' },
+                { label: 'بدترین NAV یک‌ساله', valA: fundA.maxDrawdown?.toFixed(2) + '٪' || '--', valB: fundB.maxDrawdown?.toFixed(2) + '٪' || '--' },
                 { label: 'نوسان سالانه', valA: fundA.estVolatility?.toFixed(2) + '٪' || '--', valB: fundB.estVolatility?.toFixed(2) + '٪' || '--' }
             ];
             metricsContainer.innerHTML = rows.map(r => `
@@ -832,8 +832,8 @@
                             navChangeMonthly: parseNum(findColumnVal(r, 'navChangeMonthly')),
                             navChange1Y: parseNum(findColumnVal(r, 'navChange1Y')),
                             navChange3Y: parseNum(findColumnVal(r, 'navChange3Y')),
-                            safeAssets: parseNum(findColumnVal(r, 'safeAssets')) || 85,
-                            riskyAssets: parseNum(findColumnVal(r, 'riskyAssets')) || 15,
+                            safeAssets: parseNum(findColumnVal(r, 'safeAssets')),
+                            riskyAssets: parseNum(findColumnVal(r, 'riskyAssets')),
                             fundUnits: parseNum(findColumnVal(r, 'fundUnits')),
                             maxUnits: parseNum(findColumnVal(r, 'maxUnits')),
                             remainingUnits: parseNum(findColumnVal(r, 'remainingUnits'))
@@ -847,30 +847,68 @@
 
                 const riskFreeRate = parseFloat(document.getElementById('riskFreeRate')?.value) || 23.0;
 
+                // حداقل نوسان قابل قبول (٪). صندوق‌های درآمد ثابت واقعاً کم‌نوسان هستند اما یک
+                // مقدار تک‌نقطه‌ای نزدیک صفر نباید مخرج نسبت شارپ/سورتینو را به صفر برساند
+                // و آن را به عددی بی‌معنی (مثلاً ۲۰۰+) منفجر کند.
+                const MIN_VOLATILITY = 0.3;
+
                 funds.forEach(f => {
                     f.yield3YAnn = annualize3Y(f.yield3Y);
                     f.yieldDiff = isValidNum(f.yield3YAnn) ? Math.abs(f.yield1Y - f.yield3YAnn) : 0;
-                    f.estVolatility = isValidNum(f.navChangeMonthly) ? Math.abs(f.navChangeMonthly) * Math.sqrt(12) : (isValidNum(f.navChange1Y) ? Math.abs(f.navChange1Y) : 2.5);
+
+                    // نکته‌ی واحد: «تغییر NAV ماهانه» و «تغییر NAV یک‌ساله» در فایل‌های ورودی
+                    // از قبل به‌صورت درصد هستند (مثلاً 0.17 یعنی 0.17٪)، نه کسر اعشاری؛
+                    // بنابراین در هیچ‌کدام از محاسبات زیر دوباره در 100 ضرب نمی‌شوند.
+                    const rawVol = isValidNum(f.navChangeMonthly)
+                        ? Math.abs(f.navChangeMonthly) * Math.sqrt(12)
+                        : (isValidNum(f.navChange1Y) ? Math.abs(f.navChange1Y) : MIN_VOLATILITY);
+                    f.estVolatility = Math.max(rawVol, MIN_VOLATILITY);
+                    f.volatilityIsFloored = rawVol < MIN_VOLATILITY;
+
                     f.sharpeRatio = calcSharpe(f.yield1Y, riskFreeRate, f.estVolatility);
                     f.downsideDev = f.estVolatility * 0.75;
                     f.sortinoRatio = calcSortino(f.yield1Y, riskFreeRate, f.downsideDev);
-                    f.maxDrawdown = isValidNum(f.navChange1Y) ? Math.min(0, f.navChange1Y) * 100 : -2;
+
+                    // بدترین بازدهی NAV یک‌ساله (تقریبی از افت سرمایه). این معیار جایگزین Max
+                    // Drawdown واقعی (که به سری قیمتی کامل نیاز دارد) است و دیگر در 100 ضرب
+                    // نمی‌شود چون داده‌ی ورودی از قبل درصد است.
+                    f.maxDrawdown = isValidNum(f.navChange1Y) ? Math.min(0, f.navChange1Y) : -0.2;
+
                     f.inflowRatio = isValidNum(f.moneyInflow) && f.aum > 0 ? (f.moneyInflow / f.aum) * 100 : 0;
-                    f.liquidityScore_raw = (f.avgVol || 0) * 0.5 + (f.buyOrderVal || 0) * 0.3 + f.aum * 0.2;
+                });
+
+                // ==================== نرمال‌سازی زیرمعیارهای نقدشوندگی ====================
+                // avgVol، buyOrderVal و aum مقیاس‌های پولی بسیار متفاوتی دارند. اگر قبل از
+                // نرمال‌سازی جمع وزن‌دار شوند، بزرگ‌ترین مقیاس عملاً بر نتیجه مسلط می‌شود و
+                // وزن‌های ۰.۵/۰.۳/۰.۲ بی‌اثر می‌مانند. بنابراین هرکدام ابتدا جدا z-score
+                // می‌شوند و بعد ترکیب می‌شوند.
+                const avgVolArr = funds.map(f => f.avgVol).filter(isValidNum);
+                const buyOrderArr = funds.map(f => f.buyOrderVal).filter(isValidNum);
+                const aumArr = funds.map(f => f.aum).filter(isValidNum);
+                funds.forEach(f => {
+                    f.liquidityScore_raw =
+                        normalizeZ(avgVolArr, f.avgVol) * 0.5 +
+                        normalizeZ(buyOrderArr, f.buyOrderVal) * 0.3 +
+                        normalizeZ(aumArr, f.aum) * 0.2;
                 });
 
                 const y1Arr = funds.map(f => f.yield1Y).filter(isValidNum);
                 const sharpeArr = funds.map(f => f.sharpeRatio).filter(isValidNum);
-                const aumArr = funds.map(f => f.aum).filter(isValidNum);
                 const liqRawArr = funds.map(f => f.liquidityScore_raw).filter(isValidNum);
                 const drawdownArr = funds.map(f => f.maxDrawdown).filter(isValidNum);
                 const navChangeArr = funds.map(f => Math.abs(f.navChange1Y || 0)).filter(isValidNum);
                 const safeArr = funds.map(f => f.safeAssets).filter(isValidNum);
                 const inflowRatioArr = funds.map(f => f.inflowRatio).filter(isValidNum);
+                const buyPowerArr = funds.map(f => f.buyPower).filter(isValidNum);
                 const bubbleArr = funds.map(f => Math.abs(f.bubble || 0)).filter(isValidNum);
                 const diffArr = funds.map(f => f.yieldDiff).filter(isValidNum);
 
-                const getW = id => parseFloat(document.getElementById(id)?.value) || 20;
+                // اگر مقدار اسلایدر ۰ باشد، `|| 20` به‌اشتباه آن را نادیده می‌گرفت چون ۰ در
+                // جاوااسکریپت falsy است؛ با isNaN این مشکل رفع می‌شود.
+                const getW = id => {
+                    const v = parseFloat(document.getElementById(id)?.value);
+                    return isNaN(v) ? 20 : v;
+                };
                 let wRaw = {
                     riskAdjRet: getW('wRiskAdjRet'),
                     liquidity: getW('wLiquidity'),
@@ -886,8 +924,15 @@
                     const riskAdjRet = (normalizeZ(sharpeArr, f.sharpeRatio) * 0.4 + normalizeZ(y1Arr, f.yield1Y) * 0.3 + (1 - normalizeZ(diffArr, f.yieldDiff)) * 0.3);
                     const liquidity = normalizeZ(liqRawArr, f.liquidityScore_raw);
                     const capitalPres = ((1 - normalizeZ(drawdownArr, f.maxDrawdown)) * 0.35 + (1 - normalizeZ(navChangeArr, Math.abs(f.navChange1Y || 0))) * 0.35 + (1 - normalizeZ(bubbleArr, Math.abs(f.bubble || 0))) * 0.30);
-                    const quality = normalizeZ(safeArr, f.safeAssets);
-                    const sentiment = (normalizeZ(inflowRatioArr, f.inflowRatio) * 0.6 + (1 - normalizeZ(bubbleArr, Math.abs(f.bubble || 0))) * 0.4);
+                    // اگر «درصد دارایی کم‌ریسک» گزارش نشده باشد، امتیاز خنثی (۰.۵) می‌گیرد
+                    // تا نه به نفع و نه به ضرر صندوق باشد (به‌جای فرض پنهانِ ۸۵٪ سابق).
+                    const quality = isValidNum(f.safeAssets) ? normalizeZ(safeArr, f.safeAssets) : 0.5;
+                    // «حباب» پیش‌تر هم در capitalPres و هم اینجا اثر می‌گذاشت (وزن پنهانِ
+                    // اضافه). طبق توضیح خود این فاکتور در تنظیمات ("ورود پول + قدرت خرید")،
+                    // این بخش اکنون فقط از inflowRatio و buyPower استفاده می‌کند.
+                    const sentiment = isValidNum(f.buyPower)
+                        ? (normalizeZ(inflowRatioArr, f.inflowRatio) * 0.6 + normalizeZ(buyPowerArr, f.buyPower) * 0.4)
+                        : normalizeZ(inflowRatioArr, f.inflowRatio);
 
                     f._factors = {
                         riskAdjRet: clamp(riskAdjRet, 0.01, 0.99),
@@ -957,7 +1002,7 @@
                         <td class="py-3 px-3 text-center font-bold">${medal}</td>
                         <td class="py-3 px-3 text-center font-bold text-white">${f.symbol}</td>
                         <td class="py-3 px-3 text-center"><span class="score-badge ${scoreClass}">${f.scoreBal.toFixed(1)}</span></td>
-                        <td class="py-3 px-3 text-center font-mono text-slate-300">${f.sharpeRatio?.toFixed(2)||'--'}</td>
+                        <td class="py-3 px-3 text-center font-mono text-slate-300">${f.sharpeRatio?.toFixed(2)||'--'}${f.volatilityIsFloored ? ' <i class="ri-error-warning-line text-terminal-amber text-xs" title="نوسان این صندوق به حداقل قابل قبول (0.3٪) محدود شده؛ شارپ ممکن است بیش‌برآورد شده باشد"></i>' : ''}</td>
                         <td class="py-3 px-3 text-center text-slate-300">${formatPercentFa(f.yield1Y)}</td>
                         <td class="py-3 px-3 text-center text-slate-300">${formatNumFa(f.aumHemat,1)}</td>
                         <td class="py-3 px-3 text-center">${safeBar}</td>
@@ -1011,12 +1056,12 @@
                     ${['riskAdjRet','liquidity','capitalPres','quality','sentiment'].map(k=>{const labels={riskAdjRet:'بازده تعدیل‌شده',liquidity:'نقدشوندگی',capitalPres:'حفظ سرمایه',quality:'کیفیت سبد',sentiment:'جریان پول'}; const val=(fund._factors[k]*100).toFixed(1); return `<div class="bg-white/5 rounded-xl p-3 border border-white/5"><span class="text-slate-400">${labels[k]}</span><div class="text-white font-bold mt-1">${val}٪</div><div class="w-full bg-white/10 rounded-full h-1 mt-2"><div class="bg-terminal-accent h-1 rounded-full" style="width:${val}%"></div></div></div>`;}).join('')}
                 </div>
                 <div class="mt-4 grid grid-cols-2 gap-2 text-[11px] text-slate-300">
-                    <div>شارپ: <strong class="text-white">${fund.sharpeRatio?.toFixed(2)||'--'}</strong></div>
+                    <div>شارپ: <strong class="text-white">${fund.sharpeRatio?.toFixed(2)||'--'}</strong>${fund.volatilityIsFloored ? ' <span class="text-terminal-amber text-[10px]">(نوسان محدودشده)</span>' : ''}</div>
                     <div>سورتینو: <strong class="text-white">${fund.sortinoRatio?.toFixed(2)||'--'}</strong></div>
                     <div>AUM: <strong class="text-white">${formatNumFa(fund.aumHemat,1)} همت</strong></div>
                     <div>حباب: <strong class="text-white">${formatPercentFa(fund.bubble)}</strong></div>
                     <div>بازدهی ۳ساله (سالیانه): <strong class="text-white">${formatPercentFa(fund.yield3YAnn)}</strong></div>
-                    <div>Max Drawdown: <strong class="text-red-400">${fund.maxDrawdown?.toFixed(2)||'--'}٪</strong></div>
+                    <div>بدترین NAV یک‌ساله: <strong class="text-red-400">${fund.maxDrawdown?.toFixed(2)||'--'}٪</strong></div>
                     <div>قدرت خرید: <strong class="text-white">${fund.buyPower?.toFixed(2)||'--'}</strong></div>
                     <div>نسبت ورود پول: <strong class="text-white">${formatPercentFa(fund.inflowRatio)}</strong></div>
                 </div>
@@ -1041,7 +1086,7 @@
                 'دارایی کم‌ریسک (٪)': f.safeAssets,
                 'حباب (٪)': f.bubble,
                 'ورود پول (همت)': (f.moneyInflow / 1e9).toFixed(2),
-                'حداکثر افت': f.maxDrawdown?.toFixed(2) || '--',
+                'بدترین NAV یک‌ساله (٪)': f.maxDrawdown?.toFixed(2) || '--',
                 'نوسان سالانه': f.estVolatility?.toFixed(2) || '--',
                 'قدرت خرید': f.buyPower?.toFixed(2) || '--'
             }));
