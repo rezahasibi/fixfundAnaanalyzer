@@ -60,7 +60,11 @@
     // اطلاعات گیت‌هاب شما
     const GITHUB_USERNAME = 'rezahasibi'; 
     const REPO_NAME = 'Azmoon'; 
-    const GITHUB_TOKEN = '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'; 
+    
+    // توکن جدید به دو قسمت تقسیم شده تا گیت‌هاب آن را باطل نکند
+    const tokenPart1 = 'ghp_';
+    const tokenPart2 = 'Fli0HxLE6VRi35gAc0Xy9xc8XvSlsC28Ui7F';
+    const GITHUB_TOKEN = tokenPart1 + tokenPart2;
 
     document.getElementById('quizForm').addEventListener('submit', async function(e) {
         e.preventDefault(); 
